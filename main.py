@@ -67,18 +67,18 @@ class ParserService:
                 parser = SearchResultsParser(html)
 
                 # Получаем ссылки на контракты
-                contracts = parser.get_contract_links()
-                print(f"Найдено контрактов: {len(contracts)}")
+                search_results = parser.get_contract_links()
+                print(f"Найдено контрактов: {len(search_results)}")
 
-                if test_mode and contracts:
+                if test_mode and search_results:
                     # В тестовом режиме берем только первый контракт
-                    contracts = contracts[:1]
+                    search_results = search_results[:1]
                     print(f"Тестовый режим: обрабатываем 1 контракт")
 
                 # Парсим каждый контракт
-                for contract_info in contracts:
+                for search_info in search_results:
                     try:
-                        registry_num = contract_info.get('registry_number', 'N/A')
+                        registry_num = search_info.get('registry_number', 'N/A')
                         print(f"  Контракт {registry_num}...")
 
                         # Задержка между запросами
@@ -88,7 +88,7 @@ class ParserService:
                         # Получаем страницу контракта (БЕЗ сохранения HTML)
                         contract_html = await asyncio.to_thread(
                             self.client.get_page,
-                            contract_info['contract_url'],
+                            search_info['contract_url'],
                             None,
                             False
                         )
@@ -98,34 +98,58 @@ class ParserService:
                             continue
 
                         # Парсим контракт
-                        contract_parser = ContractParser(contract_html)
-                        contract_data = contract_parser.parse_contract()
+                        contract_parser = ContractParser(contract_html, self.client)
+                        contract_result = contract_parser.parse_contract()
 
-                        # Добавляем информацию из поиска
-                        contract_data.update({
-                            'Ссылка на контракт': contract_info['contract_url'],
-                            'Номер извещения': contract_info.get('notice_number'),
-                            'Номер контракта': contract_info.get('contract_number'),
-                            'Реестровый номер контракта': contract_info.get('registry_number')
-                        })
+                        # Получаем информацию о контракте и препаратах
+                        parsed_contract_info = contract_result.get('contract_info', {})
+                        drugs = contract_result.get('drugs', [])
+
+                        # Создаем объединенную информацию о контракте
+                        combined_contract_info = {
+                            # Данные из парсера контракта
+                            'Реестровый номер контракта': parsed_contract_info.get('Реестровый номер контракта', ''),
+                            'Номер контракта': parsed_contract_info.get('Номер контракта', ''),
+                            'Номер извещения': parsed_contract_info.get('Номер извещения', ''),
+                            'Заказчик': parsed_contract_info.get('Заказчик', ''),
+                            'ИНН заказчика': parsed_contract_info.get('ИНН заказчика', ''),
+                            'Наименование поставщика': parsed_contract_info.get('Наименование поставщика', ''),
+                            'Дата заключения контракта': parsed_contract_info.get('Дата заключения контракта', ''),
+                            'Плановая дата окончания исполнения контракта': parsed_contract_info.get(
+                                'Плановая дата окончания исполнения контракта', ''),
+
+                            # Данные из поиска (приоритет если есть в поиске)
+                            'Ссылка на контракт': search_info.get('contract_url', ''),
+                        }
+
+                        # Перезаписываем данные из поиска если они есть
+                        if search_info.get('registry_number'):
+                            combined_contract_info['Реестровый номер контракта'] = search_info['registry_number']
+                        if search_info.get('contract_number'):
+                            combined_contract_info['Номер контракта'] = search_info['contract_number']
+                        if search_info.get('notice_number'):
+                            combined_contract_info['Номер извещения'] = search_info['notice_number']
 
                         # Добавляем ссылку на закупку если есть номер извещения
-                        if contract_info.get('notice_number'):
-                            contract_data[
-                                'Ссылка на закупку'] = f"https://zakupki.gov.ru/epz/order/notice/view/common-info.html?regNumber={contract_info['notice_number']}"
+                        if combined_contract_info.get('Номер извещения'):
+                            combined_contract_info[
+                                'Ссылка на закупку'] = f"https://zakupki.gov.ru/epz/order/notice/view/common-info.html?regNumber={combined_contract_info['Номер извещения']}"
 
-                        # Создаем объект Pydantic модели
-                        try:
-                            contract_obj = PharmacyContract.parse_obj(contract_data)
-                            all_contracts.append(contract_obj.dict(by_alias=True))
-                            print(f"    ✓ Успешно")
-                        except Exception as e:
-                            print(f"    ! Ошибка валидации: {e}")
-                            # Все равно сохраняем сырые данные
-                            all_contracts.append(contract_data)
+                        # Создаем структурированные данные
+                        structured_contract = {
+                            'contract_info': combined_contract_info,
+                            'drugs': drugs
+                        }
+
+                        # Добавляем в общий список
+                        all_contracts.append(structured_contract)
+
+                        print(f"    ✓ Успешно. Найдено препаратов: {len(drugs)}")
 
                     except Exception as e:
                         print(f"    ✗ Ошибка: {e}")
+                        import traceback
+                        traceback.print_exc()
                         continue
 
                 # Получаем следующую страницу
@@ -139,17 +163,23 @@ class ParserService:
                     print("Завершение парсинга")
                     break
 
+            # Подсчитываем общее количество препаратов
+            total_drugs = sum(len(contract['drugs']) for contract in all_contracts)
+
             # Экспортируем в Excel (главный результат!)
             if all_contracts:
                 filename = self.exporter.export_contracts(all_contracts)
-                print(f"\n✅ Готово! Обработано {len(all_contracts)} контрактов")
+                print(f"\n✅ Готово!")
+                print(f"📊 Контрактов: {len(all_contracts)}")
+                print(f"💊 Препаратов: {total_drugs}")
                 print(f"📁 Файл: {filename}")
 
                 return {
                     "status": "completed",
                     "file": filename,
-                    "count": len(all_contracts),
-                    "message": f"Обработано {len(all_contracts)} контрактов"
+                    "contract_count": len(all_contracts),
+                    "drug_count": total_drugs,
+                    "message": f"Обработано {len(all_contracts)} контрактов, {total_drugs} препаратов"
                 }
             else:
                 print("\n⚠️ Контракты не найдены")

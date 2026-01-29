@@ -16,16 +16,14 @@ class ExcelExporter:
         self._clean_old_files()
 
     def _clean_old_files(self):
-        """Очистка старых файлов, оставляем только последние N Excel файлов"""
+        """Очистка старых файлов"""
         try:
-            # Получаем все Excel файлы, сортируем по дате изменения
             excel_files = sorted(
                 glob.glob(str(self.output_dir / "*.xlsx")),
                 key=os.path.getmtime,
                 reverse=True
             )
 
-            # Удаляем старые файлы если их больше keep_last_n
             if len(excel_files) > self.keep_last_n:
                 for old_file in excel_files[self.keep_last_n:]:
                     try:
@@ -37,48 +35,23 @@ class ExcelExporter:
         except Exception as e:
             print(f"Ошибка при очистке файлов: {e}")
 
-    def export_contracts(self, contracts: List[Dict], filename: str = None) -> str:
-        """Экспорт контрактов в Excel"""
-        if not filename:
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            filename = f"контракты_лекарства_{timestamp}.xlsx"
-
+    def export_contracts(self, contracts_data: List[Dict]) -> str:
+        """Экспорт контрактов в Excel с поддержкой структурированных данных"""
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"контракты_лекарства_{timestamp}.xlsx"
         filepath = self.output_dir / filename
 
+        # Преобразуем структурированные данные в плоский формат
+        flat_data = self._flatten_contracts_data(contracts_data)
+
+        if not flat_data:
+            print("Нет данных для экспорта")
+            return ""
+
         # Создаем DataFrame
-        df = pd.DataFrame(contracts)
+        df = pd.DataFrame(flat_data)
 
-        # Если DataFrame пустой
-        if df.empty:
-            # Создаем пустой DataFrame с нужными колонками
-            columns = [
-                'Реестровый номер контракта',
-                'Номер контракта',
-                'Номер извещения',
-                'Заказчик',
-                'ИНН заказчика',
-                'МНН',
-                'Норм.Торг. название',
-                'Лекарственная форма',
-                'Дозировка',
-                'Единица измерения (дозировка)',
-                'Количество лекарственных форм в первичной упаковке',
-                'Количество первичных упаковок во вторичной упаковке',
-                'Количество лекарственных форм во вторичной упаковке',
-                'Общее количество по объекту закупки',
-                'Цена за единицу измерения',
-                'Стоимость позиции',
-                'Производитель',
-                'Страна происхождения',
-                'Наименование поставщика',
-                'Дата заключения контракта',
-                'Плановая дата окончания исполнения контракта',
-                'Ссылка на закупку',
-                'Ссылка на контракт'
-            ]
-            df = pd.DataFrame(columns=columns)
-
-        # Упорядочиваем столбцы
+        # Определяем порядок колонок
         column_order = [
             'Реестровый номер контракта',
             'Номер контракта',
@@ -119,15 +92,12 @@ class ExcelExporter:
             worksheet = writer.sheets['Контракты']
             for i, column in enumerate(df.columns, 1):
                 column_letter = self._get_column_letter(i)
-                # Вычисляем ширину
                 max_length = 0
                 if not df[column].empty:
-                    # Максимальная длина в данных
                     max_length = max(df[column].astype(str).apply(len).max(), len(column))
                 else:
                     max_length = len(column)
 
-                # Ограничиваем максимальную ширину
                 column_width = min(max_length + 2, 50)
                 worksheet.column_dimensions[column_letter].width = column_width
 
@@ -137,8 +107,35 @@ class ExcelExporter:
 
         return str(filepath)
 
+    def _flatten_contracts_data(self, contracts_data: List[Dict]) -> List[Dict]:
+        """Преобразует структурированные данные контрактов в плоский формат"""
+        flat_data = []
+
+        for contract_item in contracts_data:
+            # Проверяем структуру данных
+            if isinstance(contract_item, dict):
+                if 'contract_info' in contract_item and 'drugs' in contract_item:
+                    # Новая структура: contract_info + drugs
+                    contract_info = contract_item['contract_info']
+                    drugs = contract_item['drugs']
+
+                    if not drugs:
+                        # Если нет препаратов, добавляем строку только с информацией о контракте
+                        flat_data.append(contract_info)
+                    else:
+                        # Добавляем строку для каждого препарата
+                        for drug in drugs:
+                            row = contract_info.copy()
+                            row.update(drug)
+                            flat_data.append(row)
+                else:
+                    # Старая структура: плоский словарь
+                    flat_data.append(contract_item)
+
+        return flat_data
+
     def _get_column_letter(self, col_idx: int) -> str:
-        """Преобразует номер колонки в букву Excel (1->A, 27->AA)"""
+        """Преобразует номер колонки в букву Excel"""
         result = ""
         while col_idx > 0:
             col_idx, remainder = divmod(col_idx - 1, 26)

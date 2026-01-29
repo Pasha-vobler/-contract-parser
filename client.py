@@ -17,7 +17,7 @@ from selenium.common.exceptions import TimeoutException
 
 
 class ProcurementClient:
-    def __init__(self, base_delay: int = 60, timeout: int = 30, use_selenium: bool = False):
+    def __init__(self, base_delay: int = 10, timeout: int = 30, use_selenium: bool = False):
         self.base_url = "https://zakupki.gov.ru"
         self.session = requests.Session()
         self.ua = UserAgent()
@@ -70,13 +70,18 @@ class ProcurementClient:
 
     def get_random_delay(self) -> float:
         """Случайная задержка с учетом crawl-delay"""
-        return self.base_delay + random.uniform(2, 10)
+        return self.base_delay + random.uniform(2, 4)
 
     @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=4, max=10))
-    def get_page(self, url: str, params: Optional[dict] = None, save_html: bool = False) -> Optional[str]:
+    # В методе get_page класса ProcurementClient
+    def get_page(self, url: str, params: Optional[dict] = None, save_html: bool = False, use_selenium: bool = None) -> \
+    Optional[str]:
         """Получение страницы с обработкой ошибок"""
-        # Если сайт требует JS, используем Selenium
-        if self.use_selenium and self.driver:
+        # Для печатных форм обычно не нужен Selenium
+        if use_selenium is None:
+            use_selenium = self.use_selenium and '/printForm/' not in url
+
+        if use_selenium and self.driver:
             return self._get_page_with_selenium(url, params, save_html)
         else:
             return self._get_page_with_requests(url, params, save_html)

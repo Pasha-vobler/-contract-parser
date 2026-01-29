@@ -1,28 +1,45 @@
 from bs4 import BeautifulSoup
 import re
-from typing import Optional, Dict
+from typing import Optional, Dict, List
 from datetime import datetime
+import requests
+from fake_useragent import UserAgent
 
 
 class ContractParser:
-    def __init__(self, html_content: str):
+    def __init__(self, html_content: str, client=None):
         self.soup = BeautifulSoup(html_content, 'html.parser')
+        self.client = client
+        self.ua = UserAgent() if not client else client.ua
 
-    def parse_contract(self) -> Dict[str, Optional[str]]:
-        """Основной метод парсинга контракта"""
+    def parse_contract(self) -> Dict:
+        """Основной метод парсинга контракта - возвращает словарь с данными контракта и списком препаратов"""
         data = {}
 
-        # Извлекаем данные из различных секций
-        data.update(self._parse_main_info())
-        data.update(self._parse_customer_info())
-        data.update(self._parse_supplier_info())
-        data.update(self._parse_drug_info())
-        data.update(self._parse_dates())
+        # Извлекаем общие данные контракта
+        contract_data = self._parse_contract_info()
 
-        return data
+        # Извлекаем данные о препаратах из печатной формы
+        drugs_data = self._get_drugs_from_print_form()
 
-    def _parse_main_info(self) -> Dict[str, Optional[str]]:
-        """Парсинг основной информации"""
+        # Если нет препаратов из печатной формы, пробуем из основной страницы
+        if not drugs_data:
+            drug_data = self._parse_drug_info_from_main()
+            if drug_data:
+                drugs_data = [drug_data]
+
+        # Структурируем результат
+        result = {
+            'contract_info': contract_data,
+            'drugs': drugs_data if drugs_data else []
+        }
+
+        print(f"    Найдено препаратов: {len(result['drugs'])}")
+
+        return result
+
+    def _parse_contract_info(self) -> Dict[str, Optional[str]]:
+        """Парсинг общей информации о контракте"""
         data = {}
 
         # Реестровый номер
@@ -50,7 +67,6 @@ class ContractParser:
             if notice_section:
                 link = notice_section.find('a')
                 if link:
-                    # Извлекаем номер из ссылки или текста
                     href = link.get('href', '')
                     number_match = re.search(r'regNumber=(\d+)', href)
                     if number_match:
@@ -58,13 +74,7 @@ class ContractParser:
                     else:
                         data['Номер извещения'] = link.text.strip()
 
-        return data
-
-    def _parse_customer_info(self) -> Dict[str, Optional[str]]:
-        """Парсинг информации о заказчике"""
-        data = {}
-
-        # Наименование заказчика
+        # Заказчик
         customer_elem = self.soup.find('span', string=re.compile(r'Полное наименование заказчика', re.I))
         if customer_elem:
             customer_section = customer_elem.find_parent('section')
@@ -72,6 +82,10 @@ class ContractParser:
                 link = customer_section.find('a')
                 if link:
                     data['Заказчик'] = link.text.strip()
+                else:
+                    info_elem = customer_section.find('span', class_='section__info')
+                    if info_elem:
+                        data['Заказчик'] = info_elem.text.strip()
 
         # ИНН заказчика
         inn_elem = self.soup.find('span', string=re.compile(r'ИНН', re.I))
@@ -82,51 +96,20 @@ class ContractParser:
                 if info_elem:
                     data['ИНН заказчика'] = info_elem.text.strip()
 
-        return data
-
-    def _parse_supplier_info(self) -> Dict[str, Optional[str]]:
-        """Парсинг информации о поставщике"""
-        data = {}
-
-        # Ищем таблицу с поставщиками
+        # Поставщик
         supplier_table = self.soup.find('table', class_=lambda x: x and 'tableBlock' in x)
         if supplier_table:
-            # Ищем строки с данными
-            rows = supplier_table.find_all('tr')[1:]  # Пропускаем заголовок
+            rows = supplier_table.find_all('tr')[1:]
             for row in rows:
-                first_col = row.find('td', class_='tableBlock__col_first')
-                if first_col:
-                    # Извлекаем наименование
-                    name_tag = first_col.find('a') or first_col
+                cells = row.find_all('td')
+                if len(cells) >= 2:
+                    name_cell = cells[0]
+                    name_tag = name_cell.find('a') or name_cell
                     if name_tag:
                         data['Наименование поставщика'] = name_tag.get_text(strip=True).split('(')[0].strip()
+                        break
 
-        return data
-
-    def _parse_drug_info(self) -> Dict[str, Optional[str]]:
-        """Парсинг информации о лекарственном препарате"""
-        data = {}
-
-        # Ищем раздел с объектами закупки
-        objects_section = self.soup.find('div', string=re.compile(r'Объекты закупки', re.I))
-        if objects_section:
-            parent = objects_section.find_parent('div', class_='cardMainInfo__section')
-            if parent:
-                content = parent.find('div', class_='cardMainInfo__content')
-                if content:
-                    drug_text = content.get_text(strip=True)
-                    data['МНН'] = drug_text
-
-        # Ищем таблицы с детальной информацией о препарате
-        # (Нужно будет доработать на основе конкретной структуры)
-
-        return data
-
-    def _parse_dates(self) -> Dict[str, Optional[str]]:
-        """Парсинг дат"""
-        data = {}
-
-        # Дата заключения контракта
+        # Даты
         date_elem = self.soup.find('span', string=re.compile(r'Дата заключения контракта', re.I))
         if date_elem:
             date_section = date_elem.find_parent('section')
@@ -134,16 +117,12 @@ class ContractParser:
                 info_elem = date_section.find('span', class_='section__info')
                 if info_elem:
                     date_str = info_elem.text.strip().split()[0]
-                    # Пытаемся преобразовать дату
                     try:
-                        # Преобразуем в формат ГГГГ-ММ-ДД
                         date_obj = datetime.strptime(date_str, '%d.%m.%Y')
                         data['Дата заключения контракта'] = date_obj.strftime('%Y-%m-%d')
                     except ValueError:
-                        # Если не получается, оставляем как есть
                         data['Дата заключения контракта'] = date_str
 
-        # Аналогично для даты окончания
         end_date_elem = self.soup.find('span', string=re.compile(r'Дата окончания исполнения контракта', re.I))
         if end_date_elem:
             end_date_section = end_date_elem.find_parent('section')
@@ -158,3 +137,70 @@ class ContractParser:
                         data['Плановая дата окончания исполнения контракта'] = date_str
 
         return data
+
+    def _parse_drug_info_from_main(self) -> Dict[str, Optional[str]]:
+        """Парсинг информации о лекарственном препарате из основной страницы"""
+        data = {}
+
+        objects_section = self.soup.find('div', string=re.compile(r'Объекты закупки', re.I))
+        if objects_section:
+            parent = objects_section.find_parent('div', class_='cardMainInfo__section')
+            if parent:
+                content = parent.find('div', class_='cardMainInfo__content')
+                if content:
+                    tables = content.find_all('table')
+                    for table in tables:
+                        rows = table.find_all('tr')
+                        for row in rows:
+                            cells = row.find_all('td')
+                            if len(cells) >= 2:
+                                header = cells[0].get_text(strip=True).lower()
+                                value = cells[1].get_text(strip=True)
+
+                                if 'мнн' in header:
+                                    data['МНН'] = value
+                                elif 'наименование' in header and 'препарат' in header:
+                                    data['МНН'] = value
+
+        return data
+
+    def _get_drugs_from_print_form(self) -> List[Dict[str, str]]:
+        """Получение списка препаратов из печатной формы"""
+        drugs = []
+
+        try:
+            # Находим ссылку на печатную форму
+            print_form_link = self.soup.find('a', href=re.compile(r'/printForm/view\.html'))
+            if not print_form_link:
+                print("    Ссылка на печатную форму не найдена")
+                return drugs
+
+            href = print_form_link.get('href', '')
+            if not href:
+                return drugs
+
+            # Формируем полный URL
+            if href.startswith('/'):
+                print_form_url = f"https://zakupki.gov.ru{href}"
+            else:
+                print_form_url = href
+
+            print(f"    Загружаем печатную форму: {print_form_url}")
+
+            # Загружаем печатную форму
+            if self.client:
+                print_form_html = self.client.get_page(print_form_url, save_html=False, use_selenium=False)
+            else:
+                headers = {'User-Agent': self.ua.random}
+                response = requests.get(print_form_url, headers=headers, timeout=30)
+                print_form_html = response.text
+
+            if print_form_html:
+                from exact_table_parser import ExactTableParser
+                parser = ExactTableParser(print_form_html)
+                drugs = parser.parse_drug_information()
+
+        except Exception as e:
+            print(f"    Ошибка при получении печатной формы: {e}")
+
+        return drugs
