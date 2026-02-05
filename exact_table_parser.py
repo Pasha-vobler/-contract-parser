@@ -241,3 +241,62 @@ class ExactTableParser:
             print(f"    Ошибка при парсинге таблицы упаковки: {e}")
 
         return results
+
+    def parse_purchase_object_table(self) -> List[Dict[str, str]]:
+        """Парсинг таблицы 'Раздел II. Объект закупки'"""
+        results = []
+
+        try:
+            # Ищем таблицу по заголовку
+            all_tables = self.soup.find_all('table')
+
+            for table in all_tables:
+                table_text = table.get_text()
+                if 'Раздел II. Объект закупки' in table_text or 'Наименование объекта закупки' in table_text:
+                    print("    ✓ Найдена таблица 'Объект закупки'")
+                    results = self._parse_purchase_object_table_content(table)
+                    break
+
+            return results
+
+        except Exception as e:
+            print(f"    Ошибка при парсинге таблицы объекта закупки: {e}")
+            return []
+
+    def _parse_purchase_object_table_content(self, table) -> List[Dict[str, str]]:
+        """Парсинг содержимого таблицы объекта закупки"""
+        results = []
+
+        try:
+            rows = table.find_all('tr')
+
+            if len(rows) < 3:
+                return results
+
+            # Пропускаем заголовки (первые 2-3 строки)
+            for i, row in enumerate(rows):
+                cells = row.find_all(['td', 'th'])
+                cell_texts = [cell.get_text(strip=True) for cell in cells]
+
+                # Ищем строки с данными (должен быть номер п/п в первой ячейке)
+                if len(cell_texts) >= 10 and cell_texts[0].isdigit():
+                    data = {
+                        '№ п/п объекта закупки': cell_texts[0],
+                        'Наименование объекта закупки': cell_texts[1] if len(cell_texts) > 1 else '',
+                        'Тип объекта закупки': cell_texts[2] if len(cell_texts) > 2 else '',
+                        'Позиции по КТРУ, ОКПД2, информация о ТРУ': cell_texts[3] if len(cell_texts) > 3 else '',
+                        'Количество (объем) и единица измерения по ОКЕИ': cell_texts[4] if len(cell_texts) > 4 else '',
+                        'Характеристики объекта закупки': cell_texts[5] if len(cell_texts) > 5 else '',
+                        'Цена за единицу (в валюте контракта)': cell_texts[6] if len(cell_texts) > 6 else '',
+                        'Ставка НДС': cell_texts[7] if len(cell_texts) > 7 else '',
+                        'Страна происхождения товара': cell_texts[8] if len(cell_texts) > 8 else '',
+                        'Сумма (в валюте контракта)': cell_texts[9] if len(cell_texts) > 9 else ''
+                    }
+                    results.append(data)
+
+            print(f"    Найдено объектов закупки: {len(results)}")
+            return results
+
+        except Exception as e:
+            print(f"    Ошибка при парсинге содержимого таблицы: {e}")
+            return []

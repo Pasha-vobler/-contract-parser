@@ -104,6 +104,8 @@ class ParserService:
                         # Получаем информацию о контракте и препаратах
                         parsed_contract_info = contract_result.get('contract_info', {})
                         drugs = contract_result.get('drugs', [])
+                        print(f"    Номер из парсера: '{parsed_contract_info.get('Номер контракта')}'")
+                        print(f"    Номер из поиска: '{search_info.get('contract_number')}'")
 
                         # Создаем объединенную информацию о контракте
                         combined_contract_info = {
@@ -125,8 +127,6 @@ class ParserService:
                         # Перезаписываем данные из поиска если они есть
                         if search_info.get('registry_number'):
                             combined_contract_info['Реестровый номер контракта'] = search_info['registry_number']
-                        if search_info.get('contract_number'):
-                            combined_contract_info['Номер контракта'] = search_info['contract_number']
                         if search_info.get('notice_number'):
                             combined_contract_info['Номер извещения'] = search_info['notice_number']
 

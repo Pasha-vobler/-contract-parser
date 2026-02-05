@@ -170,13 +170,11 @@ class MultiPageParser:
             registry_num = contract_info.get('registry_number', f'contract_{current_num}')
             page_num = contract_info.get('source_page', '?')
 
-            if current_num % 5 == 0:  # Логируем каждый 5-й
+            if current_num % 5 == 0:
                 print(f"  [{current_num}/{total}] Страница {page_num}: {registry_num}")
 
-            # Минимальная задержка
             time.sleep(1.5)
 
-            # Загружаем контракт
             contract_html = self.client.get_page(
                 contract_info['contract_url'],
                 save_html=False
@@ -192,11 +190,15 @@ class MultiPageParser:
             parsed_info = contract_result.get('contract_info', {})
             drugs = contract_result.get('drugs', [])
 
-            # Формируем данные
+            # ЛОГИРУЕМ для отладки
+            print(f"    Из парсера: номер контракта = '{parsed_info.get('Номер контракта')}'")
+            print(f"    Из search_info: номер контракта = '{contract_info.get('contract_number')}'")
+
+            # Формируем данные - ИСПРАВЛЕНО:
             final_info = {
                 'Реестровый номер контракта': contract_info.get('registry_number') or parsed_info.get(
                     'Реестровый номер контракта', ''),
-                'Номер контракта': contract_info.get('contract_number') or parsed_info.get('Номер контракта', ''),
+                'Номер контракта': parsed_info.get('Номер контракта', ''),  # ТОЛЬКО из парсера, не из search_info
                 'Номер извещения': parsed_info.get('Номер извещения') or contract_info.get('notice_number', ''),
                 'Заказчик': parsed_info.get('Заказчик', ''),
                 'ИНН заказчика': parsed_info.get('ИНН заказчика', ''),
@@ -219,7 +221,7 @@ class MultiPageParser:
             }
 
         except Exception as e:
-            if current_num % 10 == 0:  # Логируем ошибки реже
+            if current_num % 10 == 0:
                 print(f"  [{current_num}] ❌ Ошибка: {str(e)[:50]}...")
             return None
 
@@ -231,8 +233,8 @@ async def main():
 
     # НАСТРОЙКИ
     START_PAGE = 1  # С какой страницы начинать
-    PAGES_COUNT = 20  # Сколько страниц парсить
-    CONTRACTS_PER_PAGE = 5  # Контрактов на странице
+    PAGES_COUNT = 5  # Сколько страниц парсить
+    CONTRACTS_PER_PAGE = 10  # Контрактов на странице
     WORKERS = 5  # Параллельных потоков
 
     print(f"Настройки парсинга:")

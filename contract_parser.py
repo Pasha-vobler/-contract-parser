@@ -7,7 +7,7 @@ from fake_useragent import UserAgent
 
 
 class ContractParser:
-    def __init__(self, html_content: str, client=None):
+    def __init__(self, html_content: str, client=None):  # <-- Здесь 2 параметра
         self.soup = BeautifulSoup(html_content, 'html.parser')
         self.client = client
         self.ua = UserAgent() if not client else client.ua
@@ -16,11 +16,15 @@ class ContractParser:
         """Основной метод парсинга контракта - возвращает словарь с данными контракта и списком препаратов"""
         data = {}
 
-        # Извлекаем общие данные контракта
+        # Извлекаем общие данные контракта из карточки
         contract_data = self._parse_contract_info()
 
-        # Извлекаем данные о препаратах из печатной формы
-        drugs_data = self._get_drugs_from_print_form()
+        # Извлекаем данные о препаратах и дополнительную информацию из печатной формы
+        drugs_data, print_form_contract_info = self._get_drugs_from_print_form()
+
+        # Обновляем данные контракта информацией из печатной формы (приоритет)
+        if print_form_contract_info:
+            contract_data.update(print_form_contract_info)
 
         # Если нет препаратов из печатной формы, пробуем из основной страницы
         if not drugs_data:
@@ -35,6 +39,7 @@ class ContractParser:
         }
 
         print(f"    Найдено препаратов: {len(result['drugs'])}")
+        print(f"    Номер контракта: {contract_data.get('Номер контракта', 'не найден')}")
 
         return result
 
@@ -138,6 +143,65 @@ class ContractParser:
 
         return data
 
+    def _parse_contract_date_from_print_form(self, print_form_html: str) -> Optional[str]:
+        """Парсинг даты заключения контракта из печатной формы"""
+        try:
+            soup = BeautifulSoup(print_form_html, 'html.parser')
+
+            # Ищем "Дата заключения контракта"
+            for td in soup.find_all('td', class_=lambda x: x and 'right-pad' in x):
+                if 'Дата заключения контракта' in td.get_text():
+                    next_td = td.find_next('td', class_=lambda x: x and 'col-border' in x)
+                    if next_td:
+                        date_str = next_td.get_text(strip=True)
+                        if date_str:
+                            # Конвертируем формат даты из DD.MM.YYYY в YYYY-MM-DD
+                            try:
+                                from datetime import datetime
+                                date_obj = datetime.strptime(date_str, '%d.%m.%Y')
+                                return date_obj.strftime('%Y-%m-%d')
+                            except ValueError:
+                                return date_str
+
+            return None
+        except Exception as e:
+            print(f"    Ошибка при парсинге даты контракта: {e}")
+            return None
+
+    def _parse_contract_number_from_print_form(self, print_form_html: str) -> Optional[str]:
+        """Парсинг номера контракта из печатной формы"""
+        try:
+            soup = BeautifulSoup(print_form_html, 'html.parser')
+
+            # Ищем "Номер контракта" в печатной форме
+            # Структура HTML: <td class="right-pad">Номер контракта</td><td class="col-border ">25ЭЗК-336</td>
+            all_td = soup.find_all('td')
+
+            for i, td in enumerate(all_td):
+                if td.get_text(strip=True) == 'Номер контракта' and i + 1 < len(all_td):
+                    next_td = all_td[i + 1]
+                    contract_number = next_td.get_text(strip=True)
+                    if contract_number:
+                        print(f"    Найден номер контракта в печатной форме: {contract_number}")
+                        return contract_number
+
+            # Альтернативный поиск
+            for td in soup.find_all('td', class_=lambda x: x and 'right-pad' in x):
+                if 'Номер контракта' in td.get_text():
+                    # Ищем следующий td с классом col-border
+                    next_td = td.find_next('td', class_=lambda x: x and 'col-border' in x)
+                    if next_td:
+                        contract_number = next_td.get_text(strip=True)
+                        if contract_number:
+                            print(f"    Найден номер контракта (альт): {contract_number}")
+                            return contract_number
+
+            print("    Номер контракта в печатной форме не найден")
+            return None
+        except Exception as e:
+            print(f"    Ошибка при парсинге номера контракта: {e}")
+            return None
+
     def _parse_drug_info_from_main(self) -> Dict[str, Optional[str]]:
         """Парсинг информации о лекарственном препарате из основной страницы"""
         data = {}
@@ -164,20 +228,21 @@ class ContractParser:
 
         return data
 
-    def _get_drugs_from_print_form(self) -> List[Dict[str, str]]:
-        """Получение списка препаратов из печатной формы"""
+    def _get_drugs_from_print_form(self) -> tuple[List[Dict[str, str]], Dict[str, Optional[str]]]:
+        """Получение списка препаратов и информации о контракте из печатной формы"""
         drugs = []
+        contract_info_from_print = {}
 
         try:
             # Находим ссылку на печатную форму
             print_form_link = self.soup.find('a', href=re.compile(r'/printForm/view\.html'))
             if not print_form_link:
                 print("    Ссылка на печатную форму не найдена")
-                return drugs
+                return drugs, contract_info_from_print
 
             href = print_form_link.get('href', '')
             if not href:
-                return drugs
+                return drugs, contract_info_from_print
 
             # Формируем полный URL
             if href.startswith('/'):
@@ -196,11 +261,23 @@ class ContractParser:
                 print_form_html = response.text
 
             if print_form_html:
+                # Парсим препараты
                 from exact_table_parser import ExactTableParser
                 parser = ExactTableParser(print_form_html)
                 drugs = parser.parse_drug_information()
 
+                # Парсим номер контракта из печатной формы
+                contract_number = self._parse_contract_number_from_print_form(print_form_html)
+                if contract_number:
+                    contract_info_from_print['Номер контракта'] = contract_number
+
+                    # Также можно получить другие данные из печатной формы
+                    # Например, дату заключения контракта
+                    contract_date = self._parse_contract_date_from_print_form(print_form_html)
+                    if contract_date:
+                        contract_info_from_print['Дата заключения контракта'] = contract_date
+
         except Exception as e:
             print(f"    Ошибка при получении печатной формы: {e}")
 
-        return drugs
+        return drugs, contract_info_from_print
