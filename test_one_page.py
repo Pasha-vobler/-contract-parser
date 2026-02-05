@@ -16,7 +16,7 @@ from exporter import ExcelExporter
 class MultiPageParser:
     def __init__(self, max_workers: int = 5):
         self.max_workers = max_workers
-        self.client = ProcurementClient(base_delay=2, use_selenium=False)  # Минимальная задержка
+        self.client = ProcurementClient(base_delay=2, use_selenium=False)
 
     async def parse_multiple_pages(self, start_page: int = 1, pages_count: int = 20,
                                    contracts_per_page: int = 5):
@@ -44,10 +44,8 @@ class MultiPageParser:
                     parser = SearchResultsParser(html)
                     contracts = parser.get_contract_links()
 
-                    # Ограничиваем количество контрактов на странице
                     contracts = contracts[:contracts_per_page]
 
-                    # Добавляем информацию о странице
                     for contract in contracts:
                         contract['source_page'] = page_num
 
@@ -62,7 +60,6 @@ class MultiPageParser:
                 print("❌ Контракты не найдены")
                 return []
 
-            # БЫСТРЫЙ ПАРАЛЛЕЛЬНЫЙ ПАРСИНГ всех контрактов
             print(f"\n🚀 Параллельный парсинг {total_contracts} контрактов...")
             print(f"   Рабочих потоков: {self.max_workers}")
 
@@ -103,7 +100,6 @@ class MultiPageParser:
                 )
                 tasks.append(task)
 
-            # Ждем все страницы
             results = await asyncio.gather(*tasks, return_exceptions=True)
 
             for i, result in enumerate(results):
@@ -124,7 +120,7 @@ class MultiPageParser:
                 "contractStageList": "1",
                 "subjectDrug": "on",
                 "pageNumber": str(page_num),
-                "recordsPerPage": "_10",  # По 10 на странице
+                "recordsPerPage": "_10",
                 "sortBy": "UPDATE_DATE",
                 "sortDirection": "false"
             }
@@ -149,11 +145,9 @@ class MultiPageParser:
                 )
                 tasks.append(task)
 
-            # Ждем завершения ВСЕХ
             print("   Ожидание завершения всех контрактов...")
             all_results = await asyncio.gather(*tasks, return_exceptions=True)
 
-            # Собираем успешные
             successful = 0
             for result in all_results:
                 if isinstance(result, dict) and result:
@@ -183,22 +177,28 @@ class MultiPageParser:
             if not contract_html:
                 return None
 
-            # Парсим
+            # Парсим контракт (ВОТ ЗДЕСЬ ИСПОЛЬЗУЕТСЯ ОБНОВЛЕННЫЙ ПАРСЕР)
             contract_parser = ContractParser(contract_html, self.client)
             contract_result = contract_parser.parse_contract()
 
             parsed_info = contract_result.get('contract_info', {})
             drugs = contract_result.get('drugs', [])
 
-            # ЛОГИРУЕМ для отладки
-            print(f"    Из парсера: номер контракта = '{parsed_info.get('Номер контракта')}'")
-            print(f"    Из search_info: номер контракта = '{contract_info.get('contract_number')}'")
+            # Для отладки: покажем какие данные пришли
+            if drugs:
+                print(f"    Найдено препаратов: {len(drugs)}")
+                # Покажем первый препарат для проверки
+                first_drug = drugs[0]
+                if 'Наименование объекта закупки' in first_drug:
+                    print(f"    Объект закупки: {first_drug.get('Наименование объекта закупки', '')[:50]}...")
+                if 'Цена за единицу' in first_drug:
+                    print(f"    Цена за единицу: {first_drug.get('Цена за единицу', '')}")
 
-            # Формируем данные - ИСПРАВЛЕНО:
+            # Формируем данные
             final_info = {
                 'Реестровый номер контракта': contract_info.get('registry_number') or parsed_info.get(
                     'Реестровый номер контракта', ''),
-                'Номер контракта': parsed_info.get('Номер контракта', ''),  # ТОЛЬКО из парсера, не из search_info
+                'Номер контракта': parsed_info.get('Номер контракта', ''),
                 'Номер извещения': parsed_info.get('Номер извещения') or contract_info.get('notice_number', ''),
                 'Заказчик': parsed_info.get('Заказчик', ''),
                 'ИНН заказчика': parsed_info.get('ИНН заказчика', ''),
@@ -223,21 +223,23 @@ class MultiPageParser:
         except Exception as e:
             if current_num % 10 == 0:
                 print(f"  [{current_num}] ❌ Ошибка: {str(e)[:50]}...")
+                import traceback
+                traceback.print_exc()
             return None
 
 
 async def main():
     print("=" * 60)
-    print("🚀 МАССОВЫЙ ПАРСИНГ 20 СТРАНИЦ ГОСЗАКУПОК")
+    print("🚀 МАССОВЫЙ ПАРСИНГ ГОСЗАКУПОК (ТЕСТ НОВЫХ ПОЛЕЙ)")
     print("=" * 60)
 
-    # НАСТРОЙКИ
-    START_PAGE = 1  # С какой страницы начинать
-    PAGES_COUNT = 5  # Сколько страниц парсить
-    CONTRACTS_PER_PAGE = 10  # Контрактов на странице
-    WORKERS = 5  # Параллельных потоков
+    # НАСТРОЙКИ - УМЕНЬШАЕМ ДЛЯ ТЕСТА
+    START_PAGE = 1
+    PAGES_COUNT = 5  # Только 1 страница для теста
+    CONTRACTS_PER_PAGE = 10  # Только 3 контракта
+    WORKERS = 5  # Меньше потоков
 
-    print(f"Настройки парсинга:")
+    print(f"Настройки парсинга (ТЕСТОВЫЙ РЕЖИМ):")
     print(f"  Страницы: {START_PAGE}-{START_PAGE + PAGES_COUNT - 1}")
     print(f"  Контрактов на странице: {CONTRACTS_PER_PAGE}")
     print(f"  Максимум контрактов: {PAGES_COUNT * CONTRACTS_PER_PAGE}")
@@ -274,20 +276,28 @@ async def main():
         print(f"   Общее время: {total_time:.1f} сек")
         print(f"   Средняя скорость: {len(all_contracts) / total_time:.2f} контрактов/сек")
 
-        # Статистика
-        with_links = sum(1 for c in all_contracts
-                         if c['contract_info'].get('Ссылка на закупку'))
-        print(f"   Контрактов с ссылкой на закупку: {with_links}/{len(all_contracts)}")
+        # Показать пример данных
+        print(f"\n📋 ПРИМЕР ДАННЫХ ИЗ ПЕРВОГО ПРЕПАРАТА:")
+        if all_contracts and all_contracts[0]['drugs']:
+            first_drug = all_contracts[0]['drugs'][0]
+            important_fields = [
+                'Наименование объекта закупки',
+                'Тип объекта закупки',
+                'Позиции по КТРУ, ОКПД2',
+                'Количество и единица измерения',
+                'Цена за единицу',
+                'Ставка НДС',
+                'Сумма',
+                'МНН',
+                'Норм.Торг. название',
+                'Лекарственная форма'
+            ]
 
-        # Статистика по страницам
-        print(f"\n📊 РАСПРЕДЕЛЕНИЕ ПО СТРАНИЦАМ:")
-        page_stats = {}
-        for contract in all_contracts:
-            page = contract['contract_info'].get('Источник (страница)', '?')
-            page_stats[page] = page_stats.get(page, 0) + 1
-
-        for page in sorted(page_stats.keys()):
-            print(f"   Страница {page}: {page_stats[page]} контрактов")
+            for field in important_fields:
+                if field in first_drug:
+                    value = first_drug[field]
+                    if value:
+                        print(f"   {field}: {value[:80]}{'...' if len(value) > 80 else ''}")
 
     else:
         print("\n⚠️ Нет данных для экспорта")
